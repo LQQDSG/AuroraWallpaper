@@ -21,7 +21,7 @@ public static class StartupService
                 string? exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
                 if (!string.IsNullOrWhiteSpace(exePath))
                 {
-                    key.SetValue(ValueName, $""{exePath}" --minimized");
+                    key.SetValue(ValueName, $"\"{exePath}\" --minimized");
                 }
             }
             else
