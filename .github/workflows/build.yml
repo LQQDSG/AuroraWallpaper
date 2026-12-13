@@ -1,0 +1,111 @@
+name: Build Aurora Wallpaper (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download libmpv-2.dll (x86_64) from shinchiro/mpv-winbuild-cmake
+        shell: pwsh
+        run: |
+          $headers = @{ "User-Agent" = "AuroraWallpaper-CI" }
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d+.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) {
+            throw "未找到 mpv-dev-x86_64-*.7z 发布资产"
+          }
+          Write-Host "Downloading $($asset.name)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mpv-dev.7z" -Headers $headers
+          7z x "mpv-dev.7z" -o"mpv-extract" -y | Out-Null
+          $dll = Get-ChildItem -Path "mpv-extract" -Filter "libmpv-2.dll" -Recurse | Select-Object -First 1
+          if (-not $dll) {
+            throw "压缩包内未找到 libmpv-2.dll"
+          }
+          Copy-Item $dll.FullName "src/AuroraWallpaper/libmpv-2.dll" -Force
+          Write-Host "Copied libmpv-2.dll successfully ($($dll.Length) bytes)"
+
+      - name: Restore NuGet packages
+        run: dotnet restore src/AuroraWallpaper/AuroraWallpaper.csproj -r win-x64
+
+      - name: Publish self-contained directory (for Installer)
+        run: |
+          dotnet publish src/AuroraWallpaper/AuroraWallpaper.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=false `
+            -o dist/publish-installer
+
+      - name: Publish single-file portable package
+        run: |
+          dotnet publish src/AuroraWallpaper/AuroraWallpaper.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o dist/publish-portable
+
+      - name: Copy docs and licenses into publish folders
+        shell: pwsh
+        run: |
+          Copy-Item "docs/使用说明.md" "dist/publish-installer/" -Force
+          Copy-Item "docs/THIRD_PARTY_LICENSES.md" "dist/publish-installer/" -Force
+          Copy-Item "docs/使用说明.md" "dist/publish-portable/" -Force
+          Copy-Item "docs/THIRD_PARTY_LICENSES.md" "dist/publish-portable/" -Force
+          Copy-Item "src/AuroraWallpaper/libmpv-2.dll" "dist/publish-installer/" -Force
+          Copy-Item "src/AuroraWallpaper/libmpv-2.dll" "dist/publish-portable/" -Force
+
+      - name: Build AuroraWallpaper-Setup.exe via Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "installer/AuroraWallpaper.iss"
+          Get-ChildItem dist/output
+
+      - name: Package Portable ZIP and SFX EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/output" | Out-Null
+          Compress-Archive -Path "dist/publish-portable/*" -DestinationPath "dist/output/AuroraWallpaper-Portable-win-x64.zip" -Force
+          Copy-Item "dist/publish-portable/AuroraWallpaper.exe" "dist/output/AuroraWallpaper-Portable.exe" -Force
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuroraWallpaper-Windows-x64
+          path: |
+            dist/output/AuroraWallpaper-Setup.exe
+            dist/output/AuroraWallpaper-Portable-win-x64.zip
+            dist/output/AuroraWallpaper-Portable.exe
+            docs/使用说明.md
+            docs/THIRD_PARTY_LICENSES.md
+
+      - name: Publish GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/output/AuroraWallpaper-Setup.exe
+            dist/output/AuroraWallpaper-Portable-win-x64.zip
+            docs/使用说明.md
+            docs/THIRD_PARTY_LICENSES.md
